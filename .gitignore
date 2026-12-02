@@ -1,0 +1,24 @@
+# Compilers, SDKs and local tooling
+/target/
+**/target/
+/android/build/
+/preview/
+*.log
+.vscode/
+.idea/
+.env
+.env.*
+*.keystore
+*.jks
+local.properties
+
+# Local conversations, attachments and app preferences
+*.sqlite3*
+*.linyu
+/storage.json
+/files.json
+/ipc.port
+/接收文件/
+
+# Original local sound; the published build uses a synthesized chime.
+/assets/notify.mp3
