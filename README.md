@@ -2,11 +2,13 @@
 
 两台设备连上同一个 Wi-Fi，打开邻语，就能在通讯录里找到对方，发消息或传文件。不需要账号，也不用架服务器。Windows 电脑和 Android 手机可以互聊。
 
+**[下载 Windows x64 版（linyu.exe）](https://github.com/DeanshawnX/linyu/releases/download/v0.3.0/linyu.exe)** · [查看发行版本](https://github.com/DeanshawnX/linyu/releases)
+
 ![Windows 客户端与测试联系人的对话](docs/screenshots/chat.png)
 
 ## 第一次聊天
 
-1. 在同一可信局域网内的两台设备上启动邻语。从源码运行的方法见下方。
+1. 在同一可信局域网内的两台设备上启动邻语。Windows 可直接运行上方的 EXE；Android 构建方法见下方。
 2. 在通讯录中选择在线联系人，输入消息。电脑上按 **Enter** 发送，**Shift + Enter** 换行。要建群，点「＋」并选至少两位在线联系人。消息旁的勾表示对方客户端已保存，不代表已读。
 3. 发附件时选择文件，接收方点击附件卡片下载。单个文件最大 **1 GiB**；下载完成前，发送方应保持在线且不要修改原文件。没有离线文件中转。
 
