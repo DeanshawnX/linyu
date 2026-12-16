@@ -1,0 +1,38 @@
+# Compilers, SDKs and local tooling
+**/target/
+/linyu.exe
+/linyu.pdb
+/.vs/
+*.rs.bk
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Graphify local index and analysis cache
+/graphify-out/
+/.graphify_*
+
+# Android and preview builds
+/android/build/
+/android/.gradle/
+/android/.cxx/
+/preview/
+*.log
+.vscode/
+.idea/
+.env
+.env.*
+*.keystore
+*.jks
+local.properties
+
+# Local conversations, attachments and app preferences
+*.sqlite3*
+*.linyu
+/storage.json
+/files.json
+/ipc.port
+/接收文件/
+
+# Original local sound; the published build uses a synthesized chime.
+/assets/notify.mp3

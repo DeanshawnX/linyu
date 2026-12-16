@@ -1,0 +1,20 @@
+[package]
+name = "linyu"
+version = "0.3.0"
+edition = "2024"
+description = "Windows 与 Android 互通的局域网聊天工具"
+license = "MIT"
+repository = "https://github.com/DeanshawnX/linyu"
+publish = false
+
+[dependencies]
+cpui = { path = "vendor/cpui/crates/cpui", version = "=0.1.2" }
+if-addrs = "0.14"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

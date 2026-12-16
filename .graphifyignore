@@ -1,0 +1,10 @@
+# Index the application and its tools independently of the bundled CPUI workspace.
+vendor/
+target/
+graphify-out/
+assets/
+docs/screenshots/
+*.log
+*.sqlite3*
+*.linyu
+接收文件/
