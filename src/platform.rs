@@ -279,8 +279,17 @@ fn clipboard_png_format() -> u32 {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static TEST_CLIPBOARD_FILES: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Returns whether the system clipboard currently holds files or screenshot image data.
 pub fn has_clipboard_attachments() -> bool {
+    #[cfg(test)]
+    if TEST_CLIPBOARD_FILES.with_borrow(Option::is_some) {
+        return true;
+    }
     #[cfg(windows)]
     unsafe {
         #[link(name = "user32")]
@@ -302,6 +311,10 @@ pub fn has_clipboard_attachments() -> bool {
 
 /// Reads copied files (CF_HDROP) or a screenshot image (PNG / CF_DIB / CF_DIBV5) from the system clipboard.
 pub fn read_clipboard_attachments() -> Result<Vec<PathBuf>> {
+    #[cfg(test)]
+    if let Some(paths) = TEST_CLIPBOARD_FILES.take() {
+        return Ok(paths);
+    }
     #[cfg(windows)]
     unsafe {
         #[link(name = "user32")]

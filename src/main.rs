@@ -67,7 +67,6 @@ struct Chat {
     open_delete_dialog: bool,
     clear_files_request: bool,
     save_as_target: Option<(files::Card, Option<PathBuf>, Option<std::net::SocketAddr>)>,
-    last_unread_total: i64,
     theme_applied: Option<bool>,
 
     notice: String,
@@ -132,7 +131,6 @@ impl Chat {
             open_delete_dialog: false,
             clear_files_request: false,
             save_as_target: None,
-            last_unread_total: 0,
             theme_applied: None,
 
             notice: String::new(),
@@ -144,38 +142,34 @@ impl Chat {
             tray: None,
         }
     }
-    fn notify_unread_if_needed(&mut self) {
-        let unmuted_unread: i64 = self
-            .node
-            .peers
-            .keys()
-            .chain(self.node.rooms.keys())
-            .filter(|id| !self.prefs.muted.contains(id))
-            .filter_map(|&id| self.node.unread(id).ok())
-            .sum();
+    fn notify_incoming(&mut self) {
         #[cfg(windows)]
-        let hidden = !tray::is_main_window_visible();
-        #[cfg(not(windows))]
-        let hidden = false;
-        if unmuted_unread > self.last_unread_total && hidden {
+        let active = tray::is_main_window_active();
+        #[cfg(windows)]
+        if active {
+            tray::clear_message_notification();
+        }
+        for id in self.node.drain_incoming_chats() {
+            if self.prefs.muted.contains(&id) {
+                continue;
+            }
             platform::notify_incoming(
                 self.prefs.sound,
                 self.prefs.custom_sound.as_deref(),
                 &self.root,
             );
             #[cfg(windows)]
-            tray::notify_new_message();
-        } else if !hidden {
-            #[cfg(windows)]
-            tray::clear_message_notification();
+            if !active {
+                tray::notify_new_message();
+            }
         }
-        self.last_unread_total = unmuted_unread;
     }
-    fn poll_background(&mut self, notify_if_hidden: bool) {
+    fn poll_background(&mut self) {
         if self.detached_window {
             return;
         }
         let r = self.node.tick(true);
+        self.notify_incoming();
         self.check(r);
         let mut cmds = Vec::new();
         if let Some(ref srv) = self.ipc_server {
@@ -228,9 +222,6 @@ impl Chat {
             }
         }
         self.sync_peer_avatars();
-        if notify_if_hidden {
-            self.notify_unread_if_needed();
-        }
     }
     fn sync_peer_avatars(&mut self) {
         while let Ok((peer_id, tok, bytes)) = self.avatar_rx.try_recv() {
@@ -323,16 +314,12 @@ impl App for Chat {
                 }
             });
         }
-        self.poll_background(false);
+        self.poll_background();
         self.layout(ui);
     }
 
     fn on_wake(&mut self) {
-        #[cfg(windows)]
-        let hidden = !tray::is_main_window_visible();
-        #[cfg(not(windows))]
-        let hidden = false;
-        self.poll_background(hidden);
+        self.poll_background();
     }
 
     fn close_requested(&mut self, _window: cpui::Window) -> bool {
@@ -511,6 +498,47 @@ mod ui_tests {
             .unwrap();
         (((n.x0 + n.x1) / 2.) as f32, ((n.y0 + n.y1) / 2.) as f32)
     }
+    #[test]
+    fn composer_context_menu() -> Result<()> {
+        let (a, b) = net::tests::pair()?;
+        let mut page = Page(Chat::new(a));
+        page.0.sel = Some(b.id);
+        let mut ctx = Context::new(glass::theme());
+        let mut r = Offscreen::new(920., 630., 1.)?;
+        ctx.frame(&mut r, &mut page);
+        let input = center(&ctx, Role::MultilineTextInput, Some("消息"));
+        click(&mut ctx, &mut r, &mut page, input);
+        ctx.input.text.push_str("你好👋");
+        ctx.frame(&mut r, &mut page);
+        let dir = tempfile::tempdir()?;
+        let paths = vec![dir.path().join("会议.txt"), dir.path().join("笔记.txt")];
+        for path in &paths {
+            std::fs::write(path, "测试")?;
+        }
+        platform::TEST_CLIPBOARD_FILES.set(Some(paths.clone()));
+        for item in ["全选", "剪切", "粘贴"] {
+            let input = center(&ctx, Role::MultilineTextInput, Some("消息"));
+            ctx.input.pointer = Some(input);
+            ctx.input.secondary = true;
+            ctx.frame(&mut r, &mut page);
+            ctx.frame(&mut r, &mut page);
+            for label in ["剪切", "复制", "粘贴", "删除", "全选"] {
+                center(&ctx, Role::MenuItem, Some(label));
+            }
+            let at = center(&ctx, Role::MenuItem, Some(item));
+            click(&mut ctx, &mut r, &mut page, at);
+            if item == "剪切" {
+                assert!(page.0.drafts[&b.id].is_empty());
+                ctx.input.text.push_str("继续输入");
+                ctx.frame(&mut r, &mut page);
+            }
+        }
+        assert_eq!(page.0.pending_files[&b.id], paths);
+        assert_eq!(page.0.drafts[&b.id], "继续输入");
+        assert!(page.0.node.history(b.id, 0)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn select_type_send_receive() -> Result<()> {
         let (a, mut b) = net::tests::pair()?;

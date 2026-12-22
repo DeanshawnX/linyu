@@ -260,6 +260,7 @@ impl Node {
                 )?;
             }
         }
+        let mut received = false;
         if let Some(t) = text {
             if tx.execute(
                 "INSERT OR IGNORE INTO room_msgs(room,id,author,body)VALUES(?,?,?,?)",
@@ -267,10 +268,14 @@ impl Node {
             )? > 0
             {
                 tx.execute("UPDATE rooms SET unread=unread+1 WHERE id=?", [&gid])?;
+                received = true;
             }
         }
         tx.commit()?;
         let room = g.id;
+        if received {
+            self.incoming_chats.push(room);
+        }
         self.rooms.insert(room, g);
         self.packet(addr, Body::GroupAck { to: from, room, id })
     }

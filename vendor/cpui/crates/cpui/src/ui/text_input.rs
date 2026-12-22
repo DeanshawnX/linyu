@@ -52,6 +52,23 @@ pub struct TextInput<'v> {
 }
 
 impl<'a> Ui<'a> {
+    /// Byte range selected in a text input drawn this frame.
+    pub fn text_selection(&self, input: &Response) -> Range<usize> {
+        self.ctx.carets.get(&input.id).map_or(0..0, |(cursor, ..)| cursor.selection())
+    }
+
+    /// Restore a text input's selection after an edit menu closes.
+    pub fn set_text_selection(&mut self, input: &Response, range: Range<usize>) {
+        if let Some((cursor, ..)) = self.ctx.carets.get_mut(&input.id) {
+            *cursor = Cursor::span(range.start, range.end);
+        }
+    }
+
+    /// Read plain text for an explicit paste command.
+    pub fn clipboard_text(&self) -> Option<String> {
+        crate::platform::clipboard_text()
+    }
+
     /// A text area editing `value`: three rows of wrapping text, in which Enter starts a new
     /// line. The same as [`text_input`](Self::text_input) with
     /// [`multiline(3)`](Element::multiline); call `multiline` for another number of rows.

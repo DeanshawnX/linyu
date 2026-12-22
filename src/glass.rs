@@ -352,6 +352,13 @@ impl Chat {
         self.notice.clear();
     }
 
+    fn paste_attachments(&mut self, id: Uuid) {
+        match platform::read_clipboard_attachments() {
+            Ok(paths) => self.queue_files(id, &paths),
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+
     fn queue_files(&mut self, id: Uuid, paths: &[PathBuf]) {
         let list = self.pending_files.entry(id).or_default();
         for p in paths {
@@ -2698,10 +2705,7 @@ impl Chat {
         if ui.raw_shortcut_pressed(cpui::Shortcut::command('v'))
             && platform::has_clipboard_attachments()
         {
-            match platform::read_clipboard_attachments() {
-                Ok(paths) => self.queue_files(id, &paths),
-                Err(e) => self.notice = e.to_string(),
-            }
+            self.paste_attachments(id);
         }
 
         // WeChat-style composer: pending attachments + multiline input on top, emoji + folder icons on bottom-left, Send on bottom-right
@@ -2766,9 +2770,9 @@ impl Chat {
                         }
                     }
 
-                    let (enter, draft_val) = {
+                    let (enter, draft_val, paste_files) = {
                         let d = self.drafts.entry(id).or_default();
-                        let enter = ui
+                        let input = ui
                             .textarea(d)
                             .multiline(3)
                             .borderless()
@@ -2776,9 +2780,48 @@ impl Chat {
                             .aria_label("消息")
                             .placeholder("输入消息，Enter 发送，Shift+Enter 换行，Ctrl+V 粘贴截图/文件")
                             .w_fill()
-                            .submitted();
-                        (enter, d.clone())
+                            .response();
+                        let mut paste_files = false;
+                        let chosen = ui.context_menu(&input).children(|ui| {
+                            use cpui::Shortcut;
+                            let range = ui.text_selection(&input);
+                            let empty = range.is_empty();
+                            let cut = ui.menu_item("剪切").shortcut(Shortcut::command('x')).disabled(empty).clicked();
+                            let copy = ui.menu_item("复制").shortcut(Shortcut::command('c')).disabled(empty).clicked();
+                            let paste = ui.menu_item("粘贴").shortcut(Shortcut::command('v')).clicked();
+                            let delete = ui.menu_item("删除").disabled(empty).clicked();
+                            ui.menu_separator();
+                            let all = ui.menu_item("全选").shortcut(Shortcut::command('a')).disabled(d.is_empty()).clicked();
+                            if cut || copy {
+                                ui.copy_text(&d[range.clone()]);
+                            }
+                            if all {
+                                ui.set_text_selection(&input, 0..d.len());
+                            } else if cut || delete || paste {
+                                let replacement = if !paste {
+                                    Some(String::new())
+                                } else if platform::has_clipboard_attachments() {
+                                    paste_files = true;
+                                    None
+                                } else {
+                                    ui.clipboard_text().filter(|s| !s.is_empty())
+                                };
+                                if let Some(text) = replacement {
+                                    let end = range.start + text.len();
+                                    d.replace_range(range, &text);
+                                    ui.set_text_selection(&input, end..end);
+                                }
+                            }
+                            cut || copy || paste || delete || all
+                        });
+                        if chosen == Some(true) {
+                            ui.focus(&input);
+                        }
+                        (input.submitted() && chosen.is_none(), d.clone(), paste_files)
                     };
+                    if paste_files {
+                        self.paste_attachments(id);
+                    }
                     let has_pending = self
                         .pending_files
                         .get(&id)
@@ -2959,9 +3002,6 @@ impl Chat {
             let r = self.node.read(id);
             self.check(r);
         }
-
-        // Detect newly arrived unmuted messages and trigger Windows notification
-        self.notify_unread_if_needed();
 
         let pal = Palette::of(self.prefs.dark);
 

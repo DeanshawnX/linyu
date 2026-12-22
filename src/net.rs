@@ -87,6 +87,8 @@ pub struct Node {
     last: Option<Instant>,
     pending: HashMap<Uuid, (Uuid, String, u8, Instant)>,
     gossip_probed: HashMap<SocketAddr, Instant>,
+    // 仅记录本次运行中新入库的消息，避免已读操作或重传影响提醒。
+    incoming_chats: Vec<Uuid>,
 }
 impl Node {
     #[cfg(test)]
@@ -141,6 +143,7 @@ impl Node {
             last: None,
             pending: HashMap::new(),
             gossip_probed: HashMap::new(),
+            incoming_chats: Vec::new(),
         })
     }
     pub fn rename(&mut self, s: &str) -> Result<()> {
@@ -351,6 +354,9 @@ impl Node {
                     tx.execute("UPDATE peers SET unread=unread+1 WHERE id=?", [pid])?;
                 }
                 tx.commit()?;
+                if n > 0 {
+                    self.incoming_chats.push(w.from);
+                }
                 if let Some(p) = self.peers.get_mut(&w.from) {
                     p.unread += n as i64;
                 }
@@ -367,6 +373,9 @@ impl Node {
             }
         }
         Ok(())
+    }
+    pub fn drain_incoming_chats(&mut self) -> impl Iterator<Item = Uuid> + '_ {
+        self.incoming_chats.drain(..)
     }
     pub fn tick(&mut self, broadcast: bool) -> Result<()> {
         let mut buf = [0u8; 32768];
@@ -433,6 +442,8 @@ pub(crate) mod tests {
         b.tick(false)?;
         a.tick(false)?;
         assert_eq!(b.peers[&a.id].unread, 1);
+        assert!(b.drain_incoming_chats().eq([a.id]));
+        assert!(a.drain_incoming_chats().next().is_none());
         b.send(a.id, "好，三点见。")?;
         b.tick(false)?;
         a.tick(false)?;
@@ -441,6 +452,7 @@ pub(crate) mod tests {
         drop(b);
         let b = local(&file);
         assert_eq!(b.id, bid);
+        assert!(b.incoming_chats.is_empty());
         assert_eq!(b.history(a.id, 0)?.len(), 2);
         assert_eq!(b.history(a.id, 0)?[0].status, 1);
         drop(b);
@@ -575,6 +587,7 @@ pub(crate) mod tests {
         assert_eq!(c.unread(g)?, 1);
         c.read(g)?;
         assert_eq!(c.unread(g)?, 0);
+        assert!(c.drain_incoming_chats().eq([g]));
         assert!(c.history(b.id, 0)?.is_empty());
         Ok(())
     }

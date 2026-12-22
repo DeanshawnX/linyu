@@ -32,6 +32,7 @@ fn find_rc() -> Option<PathBuf> {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -39,18 +40,54 @@ fn main() {
     }
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let ico = manifest_dir.join("assets").join("app.ico");
-    if !ico.is_file() {
-        return;
-    }
-    let Some(rc_bin) = find_rc() else {
-        println!("cargo:warning=未找到 Windows SDK rc.exe，跳过 exe 图标嵌入");
-        return;
-    };
+    let rc_bin = find_rc().expect("嵌入 EXE 版本信息需要 Windows SDK 的 rc.exe");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let rc_file = out_dir.join("app.rc");
     let res_file = out_dir.join("app.res");
-    let ico_escaped = ico.to_string_lossy().replace('\\', "\\\\");
-    fs::write(&rc_file, format!("1 ICON \"{ico_escaped}\"\n")).unwrap();
+    let icon = if ico.is_file() {
+        let path = ico.to_string_lossy().replace('\\', "\\\\");
+        format!("1 ICON \"{path}\"")
+    } else {
+        String::new()
+    };
+    // Windows 数值版本由四个 16 位整数构成，字符串保留完整的 Cargo 版本。
+    let [major, minor, patch] = [
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+    ]
+    .map(|part| part.parse::<u16>().expect("Windows 版本号各段不能超过 65535"));
+    let version = env!("CARGO_PKG_VERSION");
+    let resource = format!(
+        r#"#pragma code_page(65001)
+{icon}
+LANGUAGE 4, 2
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "邻语 · Linyu"
+            VALUE "FileVersion", "{version}"
+            VALUE "InternalName", "linyu"
+            VALUE "OriginalFilename", "linyu.exe"
+            VALUE "ProductName", "邻语 · Linyu"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
+"#
+    );
+    fs::write(&rc_file, resource).unwrap();
     let status = Command::new(rc_bin)
         .args(["/nologo", "/fo"])
         .arg(&res_file)

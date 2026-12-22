@@ -69,12 +69,9 @@ pub fn is_quit_requested() -> bool {
     QUIT_REQUESTED.load(Ordering::SeqCst)
 }
 
-pub fn is_main_window_visible() -> bool {
+pub fn is_main_window_active() -> bool {
     let h = MAIN_HWND.load(Ordering::SeqCst) as HWND;
-    if h.is_null() {
-        return true;
-    }
-    unsafe { IsWindowVisible(h) != 0 && IsIconic(h) == 0 }
+    !h.is_null() && unsafe { GetForegroundWindow() == h }
 }
 
 pub fn notify_new_message() {
@@ -105,7 +102,6 @@ pub fn hide_main_window() {
 }
 
 pub fn show_main_window() {
-    clear_message_notification();
     let h = MAIN_HWND.load(Ordering::SeqCst) as HWND;
     if !h.is_null() {
         unsafe {
