@@ -14,13 +14,13 @@ use windows_sys::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+                NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::*,
         },
     },
-    core::w,
+    core::{GUID, w},
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -36,6 +36,43 @@ static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+fn tray_guid(path: &str) -> GUID {
+    // Windows 将图标 GUID 与程序路径关联，同一路径升级时不能更换标识。
+    const NAMESPACE: uuid::Uuid = uuid::uuid!("01a29b8e-7301-7421-a8c6-a45b37c815ce");
+    GUID::from_u128(uuid::Uuid::new_v5(&NAMESPACE, path.to_lowercase().as_bytes()).as_u128())
+}
+
+fn has_legacy_icon(path: &str) -> bool {
+    // 已有的数字 ID 继续沿用，避免升级后丢失常显偏好或出现第二条记录。
+    let Ok(settings) = windows_registry::CURRENT_USER.open(r"Control Panel\NotifyIconSettings") else {
+        return false;
+    };
+    let Ok(mut keys) = settings.keys() else {
+        return false;
+    };
+    let path = path.to_lowercase();
+    keys.any(|name| {
+        let Ok(key) = settings.open(name) else { return false };
+        key.get_u32("UID").ok() == Some(TRAY_UID)
+            && key.get_type("IconGuid").is_err()
+            && key.get_string("ExecutablePath").is_ok_and(|p| p.to_lowercase() == path)
+    })
+}
+
+unsafe fn add_icon(nid: &mut NOTIFYICONDATAW) -> bool {
+    unsafe {
+        if Shell_NotifyIconW(NIM_ADD, nid) != 0 {
+            return true;
+        }
+        if nid.uFlags & NIF_GUID == 0 {
+            return false;
+        }
+        nid.uFlags &= !NIF_GUID;
+        nid.guidItem = GUID::default();
+        Shell_NotifyIconW(NIM_ADD, nid) != 0
+    }
+}
 
 struct TrayState {
     nid: NOTIFYICONDATAW,
@@ -247,7 +284,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         if taskbar_created != 0 && msg == taskbar_created {
             let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState;
             if !state_ptr.is_null() {
-                Shell_NotifyIconW(NIM_ADD, &(*state_ptr).nid);
+                add_icon(&mut (*state_ptr).nid);
             }
             return 0;
         }
@@ -366,6 +403,14 @@ pub fn start(main_hwnd: HWND) -> Option<Tray> {
             nid.hWnd = hwnd;
             nid.uID = TRAY_UID;
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            if let Ok(exe) = std::env::current_exe() {
+                let path = exe.to_string_lossy();
+                let path = path.trim_start_matches(r"\\?\");
+                if !has_legacy_icon(path) {
+                    nid.guidItem = tray_guid(path);
+                    nid.uFlags |= NIF_GUID;
+                }
+            }
             nid.uCallbackMessage = WM_TRAY;
             nid.hIcon = icon;
             for (dst, src) in nid.szTip.iter_mut().zip("邻语".encode_utf16()) {
@@ -382,7 +427,7 @@ pub fn start(main_hwnd: HWND) -> Option<Tray> {
             let state_ptr = Box::into_raw(state);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
-            if Shell_NotifyIconW(NIM_ADD, &(*state_ptr).nid) == 0 {
+            if !add_icon(&mut (*state_ptr).nid) {
                 let state = Box::from_raw(SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut TrayState);
                 if !state.owned_icon.is_null() {
                     DestroyIcon(state.owned_icon);
@@ -422,6 +467,13 @@ pub fn start(main_hwnd: HWND) -> Option<Tray> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_identity_follows_install_path() {
+        let id = tray_guid(r"C:\Apps\linyu.exe");
+        assert_eq!(id.data1, tray_guid(r"c:\apps\LINYU.EXE").data1);
+        assert_ne!(id.data1, tray_guid(r"D:\Apps\linyu.exe").data1);
+    }
 
     #[test]
     fn blank_placeholder_icon_can_be_created_and_destroyed() {
