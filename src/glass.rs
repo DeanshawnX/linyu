@@ -1234,13 +1234,14 @@ impl Chat {
                                 if self.my_avatar.is_some()
                                     && ui.button("恢复默认").ghost().small().clicked()
                                 {
-                                    self.my_avatar = None;
-                                    self.node.avatar = None;
                                     self.prefs.has_avatar = false;
-                                    let _ = std::fs::remove_file(self.root.join("avatar.rgba"));
-                                    self.save_prefs();
-                                    let _ = self.node.refresh();
-                                    self.notice = "已恢复默认头像".into();
+                                    if self.save_prefs() {
+                                        self.my_avatar = None;
+                                        self.node.avatar = None;
+                                        let _ = std::fs::remove_file(self.root.join("avatar.rgba"));
+                                        let _ = self.node.refresh();
+                                        self.notice = "已恢复默认头像".into();
+                                    }
                                 }
                                 ui.text("昵称").font_semibold();
                                 let enter = ui.text_input(&mut self.nick).w_fill().submitted();
@@ -1293,25 +1294,24 @@ impl Chat {
                                     && ui.button("恢复默认").small().ghost().clicked()
                                 {
                                     self.prefs.custom_sound = None;
-                                    self.save_prefs();
-                                    self.notice = "已恢复默认提示音".into();
+                                    if self.save_prefs() {
+                                        self.notice = "已恢复默认提示音".into();
+                                    }
                                 }
                             });
                             ui.row().w_fill().gap(18).items_center().children(|ui| {
                                 let mut autostart = self.prefs.autostart;
                                 if ui.switch(&mut autostart, "开机自启动").changed() {
-                                    if self.root != std::path::PathBuf::from(".") {
-                                        match platform::set_autostart(autostart) {
-                                            Ok(()) => {
-                                                self.prefs.autostart = autostart;
-                                                self.save_prefs();
-                                            }
-                                            Err(e) => {
-                                                self.notice = e.to_string();
-                                            }
-                                        }
-                                    } else {
-                                        self.prefs.autostart = autostart;
+                                    let result = self.change_autostart(autostart);
+                                    self.check(result);
+                                }
+                                if let Some(cmd) = &self.startup_command
+                                    && !cmd.eq_ignore_ascii_case(&self.current_command)
+                                {
+                                    ui.text(cmd.trim_matches('"')).text_sm().muted().w_fill().truncate();
+                                    if ui.button("改用当前程序").small().clicked() {
+                                        let result = self.change_autostart(true);
+                                        self.check(result);
                                     }
                                 }
                             });
@@ -1349,13 +1349,14 @@ impl Chat {
                                     .submitted();
                                 if ui.button("应用口令").primary().clicked() || enter {
                                     self.prefs.secret = self.secret_draft.trim().to_string();
-                                    self.files.set_secret(&self.prefs.secret);
-                                    self.save_prefs();
-                                    self.notice = if self.prefs.secret.is_empty() {
-                                        "已关闭局域网传输加密".into()
-                                    } else {
-                                        "已启用局域网共享口令加密".into()
-                                    };
+                                    if self.save_prefs() {
+                                        self.files.set_secret(&self.prefs.secret);
+                                        self.notice = if self.prefs.secret.is_empty() {
+                                            "已关闭局域网传输加密".into()
+                                        } else {
+                                            "已启用局域网共享口令加密".into()
+                                        };
+                                    }
                                 }
                             });
                         });
@@ -2927,7 +2928,7 @@ impl Chat {
         }
         for (key, chat) in [("chatdir", true), ("filedir", false)] {
             if let Some([p]) = ui.file_dialog_result(key) {
-                match self.prefs.change(&self.root, &mut self.node, p, chat) {
+                match self.prefs.change(&mut self.node, p, chat) {
                     Ok(()) => self.notice = "存储目录已更新".into(),
                     Err(e) => self.notice = e.to_string(),
                 }
@@ -2952,10 +2953,13 @@ impl Chat {
             }
         }
         if let Some([src]) = ui.file_dialog_result("pick_sound") {
-            match platform::import_notify_sound(src, &self.root) {
+            let imported = self.prefs.update(|prefs| {
+                let dst = platform::import_notify_sound(src, &self.root)?;
+                prefs.custom_sound = Some(dst.clone());
+                Ok(dst)
+            });
+            match imported {
                 Ok(dst) => {
-                    self.prefs.custom_sound = Some(dst.clone());
-                    self.save_prefs();
                     platform::notify_incoming(true, Some(&dst), &self.root);
                     self.notice = "提示音已更新".into();
                 }
@@ -2964,11 +2968,14 @@ impl Chat {
         }
         if let Some([src]) = ui.file_dialog_result("pick_avatar") {
             let dst = self.root.join("avatar.rgba");
-            match platform::import_avatar(src, &dst) {
+            let imported = self.prefs.update(|prefs| {
+                let bmp = platform::import_avatar(src, &dst)?;
+                prefs.has_avatar = true;
+                Ok(bmp)
+            });
+            match imported {
                 Ok(bmp) => {
                     self.my_avatar = Some(bmp);
-                    self.prefs.has_avatar = true;
-                    self.save_prefs();
                     if !self.detached_window
                         && let Ok(tok) = self.files.share_avatar(&dst)
                     {

@@ -784,80 +784,93 @@ try {
     }
 }
 
-/// Enables or disables auto-start on Windows sign-in via HKCU\...\Run.
-pub fn set_autostart(enabled: bool) -> Result<()> {
+#[cfg(windows)]
+const SETTINGS_KEY: &str = r"Software\Linyu";
+#[cfg(windows)]
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+#[cfg(windows)]
+fn user_string(key: &str, name: &str) -> Result<Option<String>> {
+    let value = windows_registry::CURRENT_USER.open(key).and_then(|k| k.get_string(name));
+    match value {
+        Ok(value) => Ok(Some(value)),
+        // 仅 ERROR_FILE_NOT_FOUND 表示未配置，权限或类型错误不能当成首次运行。
+        Err(e) if e.code().0 as u32 == 0x8007_0002 => Ok(None),
+        Err(e) => Err(format!(r"读取 HKCU\{key}\{name} 失败：{e}").into()),
+    }
+}
+
+pub fn config_path() -> Result<Option<PathBuf>> {
+    #[cfg(windows)]
+    if let Some(path) = user_string(SETTINGS_KEY, "ConfigPath")? {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("json")) {
+            return Err(format!("共享配置路径无效：{}", path.display()).into());
+        }
+        return Ok(Some(path));
+    }
+    Ok(None)
+}
+
+pub fn register_config(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    match config_path()? {
+        Some(old) if old != path => return Err("共享配置路径已更改，请重新启动邻语".into()),
+        Some(_) => {}
+        None => windows_registry::CURRENT_USER.create(SETTINGS_KEY)?
+            .set_string("ConfigPath", path.to_str().ok_or("配置路径无法转换为文本")?)?,
+    }
+    Ok(())
+}
+
+pub fn autostart_command() -> Result<Option<String>> {
+    #[cfg(windows)]
+    return user_string(RUN_KEY, "Linyu");
+    #[cfg(not(windows))]
+    Ok(None)
+}
+
+pub fn current_command() -> Result<String> {
+    let exe = std::env::current_exe()?;
+    let path = exe.to_str().ok_or("程序路径无法转换为文本")?.trim_start_matches(r"\\?\");
+    Ok(format!("\"{path}\""))
+}
+
+pub fn set_autostart(expected: Option<&str>, desired: Option<&str>) -> Result<()> {
     #[cfg(windows)]
     {
-        use windows_sys::{
-            Win32::{
-                Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
-                System::Registry::{
-                    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
-                    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW,
-                },
-            },
-            core::w,
-        };
-        const RUN_KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-        const VALUE_NAME: *const u16 = w!("Linyu");
-
-        let mut hkey: HKEY = core::ptr::null_mut();
-        let status = unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                RUN_KEY,
-                0,
-                core::ptr::null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_SET_VALUE,
-                core::ptr::null(),
-                &mut hkey,
-                core::ptr::null_mut(),
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(format!("无法访问开机自启动注册表项（错误码 {status}）").into());
+        if autostart_command()?.as_deref() != expected {
+            return Err("自启程序已被其他副本更改，请核对后重试".into());
         }
-
-        let res = if enabled {
-            let exe = std::env::current_exe()?;
-            let raw = exe.to_string_lossy();
-            let clean = raw.trim_start_matches(r"\\?\");
-            let cmd = format!("\"{clean}\"");
-            let wide: Vec<u16> = cmd.encode_utf16().chain(Some(0)).collect();
-            let set_status = unsafe {
-                RegSetValueExW(
-                    hkey,
-                    VALUE_NAME,
-                    0,
-                    REG_SZ,
-                    wide.as_ptr() as *const u8,
-                    (wide.len() * 2) as u32,
-                )
-            };
-            if set_status != ERROR_SUCCESS {
-                Err(format!("写入开机自启动失败（错误码 {set_status}）").into())
-            } else {
-                Ok(())
-            }
+        if expected == desired {
+            return Ok(());
+        }
+        let key = windows_registry::CURRENT_USER.create(RUN_KEY)?;
+        if let Some(command) = desired {
+            key.set_string("Linyu", command)?;
         } else {
-            let del_status = unsafe { RegDeleteValueW(hkey, VALUE_NAME) };
-            if del_status != ERROR_SUCCESS && del_status != ERROR_FILE_NOT_FOUND {
-                Err(format!("取消开机自启动失败（错误码 {del_status}）").into())
-            } else {
-                Ok(())
-            }
-        };
-
-        unsafe {
-            RegCloseKey(hkey);
+            key.remove_value("Linyu")?;
         }
-        res
+        Ok(())
     }
     #[cfg(not(windows))]
+    Err("当前平台暂不支持开机自启动".into())
+}
+
+pub fn confirm_overwrite(message: &str) -> bool {
+    #[cfg(all(windows, not(test)))]
+    unsafe {
+        use windows_sys::{core::w, Win32::UI::WindowsAndMessaging::*};
+        let text: Vec<_> = message.encode_utf16().chain(Some(0)).collect();
+        MessageBoxW(
+            std::ptr::null_mut(), text.as_ptr(), w!("邻语 · 确认覆盖"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TASKMODAL,
+        ) == IDYES
+    }
+    #[cfg(any(not(windows), test))]
     {
-        let _ = enabled;
-        Err("当前平台暂不支持开机自启动".into())
+        let _ = message;
+        false
     }
 }
 

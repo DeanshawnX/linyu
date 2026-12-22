@@ -29,6 +29,8 @@ struct Chat {
     pending_files: HashMap<Uuid, Vec<PathBuf>>,
     pending_thumbs: HashMap<PathBuf, Option<cpui::Bitmap>>,
     prefs: storage::Paths,
+    startup_command: Option<String>,
+    current_command: String,
     root: PathBuf,
     files: files::Files,
     attachment_for: Option<Uuid>,
@@ -88,6 +90,8 @@ impl Chat {
             pending_files: HashMap::new(),
             pending_thumbs: HashMap::new(),
             prefs: storage::Paths::defaults(std::path::Path::new(".")),
+            startup_command: None,
+            current_command: String::new(),
             root: PathBuf::from("."),
             files: Default::default(),
             attachment_for: None,
@@ -285,11 +289,57 @@ impl Chat {
         }
     }
 
-    fn save_prefs(&mut self) {
-        if self.root != PathBuf::from(".") {
-            let r = self.prefs.save(&self.root);
-            self.check(r);
+    fn save_prefs(&mut self) -> bool {
+        if self.root != PathBuf::from(".") && let Err(e) = self.prefs.save() {
+            self.prefs.undo_changes();
+            self.prefs.autostart = self.startup_command.is_some();
+            self.notice = e.to_string();
+            return false;
         }
+        true
+    }
+
+    fn change_autostart(&mut self, enabled: bool) -> Result<()> {
+        if self.root == std::path::Path::new(".") {
+            self.prefs.autostart = enabled;
+            return Ok(());
+        }
+        let old = platform::autostart_command()?;
+        let next = enabled.then(|| self.current_command.clone());
+        if old != self.startup_command {
+            self.prefs.autostart = old.is_some();
+            self.startup_command = old;
+            return Err("自启程序已被其他副本更改，请核对后重试".into());
+        }
+        if let (Some(previous), Some(new)) = (&old, &next)
+            && !previous.eq_ignore_ascii_case(new)
+            && !platform::confirm_overwrite(&format!(
+                "将覆盖此 Windows 用户的邻语自启设置。\n\n原程序\n{previous}\n\n新程序\n{new}\n\n是否更换自启程序？"
+            ))
+        {
+            return Ok(());
+        }
+        if self.prefs.autostart == enabled {
+            platform::set_autostart(old.as_deref(), next.as_deref())?;
+        } else {
+            let mut written = false;
+            let change = self.prefs.update(|prefs| {
+                platform::set_autostart(old.as_deref(), next.as_deref())?;
+                written = true;
+                prefs.autostart = enabled;
+                Ok(())
+            });
+            if let Err(e) = change {
+                if written && let Err(rollback) = platform::set_autostart(next.as_deref(), old.as_deref()) {
+                    self.startup_command = platform::autostart_command()?;
+                    self.prefs.autostart = self.startup_command.is_some();
+                    return Err(format!("{e}，恢复自启设置失败：{rollback}").into());
+                }
+                return Err(e);
+            }
+        }
+        self.startup_command = next;
+        Ok(())
     }
     fn check(&mut self, r: Result<()>) {
         if let Err(e) = r {
@@ -351,21 +401,31 @@ fn run() -> Result<()> {
     } else {
         None
     };
-    let dir =
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?).join("Linyu");
-    std::fs::create_dir_all(&dir)?;
-    let prefs = storage::Paths::load(&dir)?;
-    let autostart_err = if detached.is_none() {
-        platform::set_autostart(prefs.autostart).err().map(|e| e.to_string())
-    } else {
-        None
-    };
+    let mut prefs = storage::Paths::shared()?;
+    let dir = prefs.root().to_owned();
     let bind_addr = if detached.is_some() {
         (Ipv4Addr::LOCALHOST, 0).into()
     } else {
         (Ipv4Addr::UNSPECIFIED, PORT).into()
     };
     let node = Node::open(&prefs.chats.join("chat.sqlite3"), bind_addr)?;
+    let current_command = platform::current_command()?;
+    let mut startup_command = None;
+    let mut autostart_err = None;
+    if detached.is_none() {
+        let first_run = prefs.register()?;
+        match platform::autostart_command() {
+            Ok(None) if first_run && prefs.autostart => {
+                match platform::set_autostart(None, Some(&current_command)) {
+                    Ok(()) => startup_command = Some(current_command.clone()),
+                    Err(e) => autostart_err = Some(e.to_string()),
+                }
+            }
+            Ok(command) => startup_command = command,
+            Err(e) => autostart_err = Some(e.to_string()),
+        }
+        prefs.autostart = startup_command.is_some();
+    }
     let ipc_server = if detached.is_none() {
         ipc::Server::start(&dir).ok()
     } else {
@@ -422,6 +482,8 @@ fn run() -> Result<()> {
             chat.sel = detached;
             chat.ipc_server = ipc_server;
             chat.prefs = prefs;
+            chat.startup_command = startup_command;
+            chat.current_command = current_command;
             chat.root = dir;
             if let Some(err) = autostart_err {
                 chat.notice = err;
