@@ -68,11 +68,15 @@ impl Paths {
         let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?)
             .join("Linyu");
         fs::create_dir_all(&dir)?;
+        Self::load_from_dir(&dir)
+    }
+
+    pub fn load_from_dir(dir: &Path) -> Result<Self> {
         let path = dir.join("storage.json");
         if path.try_exists()? {
             Self::load(&path)
         } else {
-            Ok(Self::defaults(&dir))
+            Ok(Self::defaults(dir))
         }
     }
 
@@ -215,6 +219,19 @@ impl Paths {
 mod tests {
     use super::*;
     #[test]
+    fn local_config_defaults_only_when_missing() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let file = home.path().join("storage.json");
+        let paths = Paths::load_from_dir(home.path())?;
+        assert_eq!(paths.chats, home.path());
+        assert!(!file.exists());
+        fs::write(&file, b"invalid")?;
+        assert!(Paths::load_from_dir(home.path()).is_err());
+        assert_eq!(fs::read(&file)?, b"invalid");
+        Ok(())
+    }
+
+    #[test]
     fn shared_file_requires_consent_only_after_external_changes() -> Result<()> {
         let home = tempfile::tempdir()?;
         let file = home.path().join("shared.json");
@@ -295,7 +312,7 @@ mod tests {
         s.change(&mut n, dst.path(), true)?;
         assert!(!home.path().join("chat.sqlite3").exists());
         drop(n);
-        let s = Paths::load(&home.path().join("storage.json"))?;
+        let s = Paths::load_from_dir(home.path())?;
         assert_eq!(s.downloads, dl.path().canonicalize()?);
         let n = Node::open(&s.chats.join("chat.sqlite3"), "127.0.0.1:0".parse()?)?;
         assert_eq!(before, n.id);

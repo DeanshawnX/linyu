@@ -1,0 +1,13 @@
+name: Windows build and test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --locked --release
+      - run: cargo test --locked --release
+      - name: Check Android JNI against shared Rust modules
+        run: cargo check --locked --manifest-path android/core/Cargo.toml
